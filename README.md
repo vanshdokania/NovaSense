@@ -1,15 +1,51 @@
 # NovaSense
 
-NOVA 1–4 from nutrients. Vansh Dokania — IP project.
+NOVA 1–4 classification from nutrient profiles.  
+**Student:** Vansh Dokania
 
-Week 1–2 done (EDA + random forest).
+**Status:** Weeks **1–3** complete (EDA → baselines + RF → GB + LightGBM + test evaluation).
 
-```
+## Quick start
+
+```powershell
 pip install -r requirements.txt
 python scripts/run.py
 ```
 
-**Full report:** `docs/PROJECT_REPORT.md`  
+Week 3 only (model comparison + test metrics):
 
-Notebook: `notebooks/01_eda.ipynb`  
-Outputs: `figures/`, `models/rf_model.joblib`, `reports/baseline_metrics.csv`
+```powershell
+python scripts/train_week3.py
+```
+
+## What’s in the repo
+
+| Week | What you get |
+|------|----------------|
+| 1 | EDA notebook, class/nutrient plots in `figures/week1/` |
+| 2 | Stratified split, baselines, Random Forest on validation |
+| 3 | RF vs gradient boosting vs LightGBM, leaderboard, champion + **one** test run |
+
+**Docs:** `docs/PROJECT_REPORT.md` · **Week notes:** `reports/Week-1.md`, `Week-2.md`, `Week-3.md`
+
+## Main outputs
+
+- `models/champion_model.joblib` — best model (LightGBM after week 3)
+- `reports/model_leaderboard.csv` — validation comparison
+- `reports/final_test_metrics.md` — held-out test results
+- `configs/default.yaml` — paths, seed, model settings
+
+## Layout
+
+```
+configs/          settings
+data/             raw + processed CSVs
+src/novasense/    load, split, preprocess, train, evaluate, plots
+scripts/          run.py (weeks 1–3), train_week3.py
+notebooks/        01_eda.ipynb
+models/           saved pipelines
+reports/          metrics + week summaries
+figures/          week1 / week2 / week3 plots
+```
+
+Week 4+ (SHAP, API, web UI) are planned but **not** in this repo yet.

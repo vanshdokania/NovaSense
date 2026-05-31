@@ -1,42 +1,162 @@
-"""Train baselines + random forest (week 2)."""
+"""Train baselines (week 2) and RF / GB / LightGBM comparison (week 3)."""
+
+from __future__ import annotations
+
+from typing import Any
 
 import joblib
+import lightgbm as lgb
+import numpy as np
 import pandas as pd
+from lightgbm import LGBMClassifier
 from sklearn.dummy import DummyClassifier
-from sklearn.ensemble import RandomForestClassifier
+from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import StratifiedKFold, cross_validate
 from sklearn.pipeline import Pipeline
 
 from novasense.config import load_config, resolve_path
 from novasense.data_io import load_numerical
-from novasense.evaluate import compute_metrics, metrics_row, save_confusion_matrix
+from novasense.evaluate import (
+    classification_report_str,
+    compute_metrics,
+    metrics_row,
+    pick_champion,
+    save_confusion_matrix,
+)
+from novasense.plots import plot_model_leaderboard
 from novasense.preprocess import build_preprocessing_pipeline
 from novasense.split import stratified_train_val_test
+from novasense.train_reports import write_cv_report, write_selection_policy, write_test_report
+
+WEEK3_SKLEARN = ("random_forest", "gradient_boosting")
+MODEL_FILES = {
+    "random_forest": "rf_model.joblib",
+    "gradient_boosting": "gbm_model.joblib",
+    "lightgbm": "lgbm_model.joblib",
+}
 
 
-def _fit_predict(pipeline, X_train, y_train, X_val, y_val):
-    pipeline.fit(X_train, y_train)
-    return compute_metrics(y_val, pipeline.predict(X_val))
+class PreprocessThenClassifier:
+    """Preprocessor + LightGBM (early stopping uses validation outside Pipeline)."""
+
+    def __init__(self, preprocess: Pipeline, classifier: Any):
+        self.preprocess = preprocess
+        self.classifier = classifier
+
+    def predict(self, X):
+        return self.classifier.predict(self.preprocess.transform(X))
+
+
+def _pipeline(feature_names: list[str], scale: bool, clf) -> Pipeline:
+    return Pipeline([
+        ("preprocess", build_preprocessing_pipeline(feature_names, scale=scale)),
+        ("clf", clf),
+    ])
+
+
+def _classifier(name: str, cfg: dict, seed: int, *, for_cv: bool = False):
+    m = cfg["models"]
+    if name == "random_forest":
+        rf = m["random_forest"]
+        return RandomForestClassifier(
+            n_estimators=rf["n_estimators"],
+            min_samples_leaf=rf["min_samples_leaf"],
+            class_weight=rf["class_weight"],
+            random_state=seed,
+            n_jobs=-1,
+        )
+    if name == "gradient_boosting":
+        gb = m["gradient_boosting"]
+        kwargs = dict(
+            max_iter=gb["max_iter"],
+            learning_rate=gb["learning_rate"],
+            max_depth=gb["max_depth"],
+            min_samples_leaf=gb["min_samples_leaf"],
+            random_state=seed,
+        )
+        if not for_cv and gb.get("early_stopping"):
+            kwargs |= dict(
+                early_stopping=True,
+                n_iter_no_change=gb["n_iter_no_change"],
+                validation_fraction=gb["validation_fraction"],
+            )
+        return HistGradientBoostingClassifier(**kwargs)
+    if name == "lightgbm":
+        lg = m["lightgbm"]
+        return LGBMClassifier(
+            n_estimators=min(500, lg["n_estimators"]) if for_cv else lg["n_estimators"],
+            learning_rate=lg["learning_rate"],
+            num_leaves=lg["num_leaves"],
+            min_child_samples=lg["min_child_samples"],
+            subsample=lg["subsample"],
+            colsample_bytree=lg["colsample_bytree"],
+            class_weight="balanced",
+            random_state=seed,
+            n_jobs=-1,
+            verbose=-1,
+        )
+    raise ValueError(f"Unknown model: {name}")
+
+
+def _load_data(cfg):
+    X, y = load_numerical()
+    features = list(X.columns)
+    splits = stratified_train_val_test(
+        X, y,
+        train_ratio=cfg["split"]["train_ratio"],
+        val_ratio=cfg["split"]["val_ratio"],
+        test_ratio=cfg["split"]["test_ratio"],
+        random_state=cfg["seed"],
+    )
+    return features, splits
+
+
+def _fit_sklearn(name, cfg, seed, features, scale, X_train, y_train, X_val, y_val):
+    pipe = _pipeline(features, scale, _classifier(name, cfg, seed))
+    pipe.fit(X_train, y_train)
+    metrics = compute_metrics(y_val, pipe.predict(X_val))
+    return pipe, metrics
+
+
+def _fit_lgbm(cfg, seed, features, scale, X_train, y_train, X_val, y_val):
+    pre = build_preprocessing_pipeline(features, scale=scale)
+    pre.fit(X_train, y_train)
+    Xt_tr, Xt_va = pre.transform(X_train), pre.transform(X_val)
+    rounds = cfg["models"]["lightgbm"]["early_stopping_rounds"]
+    clf = _classifier("lightgbm", cfg, seed)
+    clf.fit(
+        Xt_tr, y_train,
+        eval_set=[(Xt_va, y_val)],
+        callbacks=[lgb.early_stopping(rounds, verbose=False)],
+    )
+    bundle = PreprocessThenClassifier(pre, clf)
+    metrics = compute_metrics(y_val, bundle.predict(X_val))
+    return bundle, metrics, getattr(clf, "best_iteration_", None)
+
+
+def _run_cv(name, cfg, seed, features, scale, X_train, y_train, n_folds):
+    est = _pipeline(features, scale, _classifier(name, cfg, seed, for_cv=True))
+    scores = cross_validate(
+        est, X_train, y_train,
+        cv=StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=seed),
+        scoring={"mcc": "matthews_corrcoef", "f1_macro": "f1_macro", "f1_weighted": "f1_weighted"},
+        n_jobs=-1,
+    )
+    return {
+        "model": name,
+        **{f"{k}_mean": float(np.mean(scores[f"test_{k}"])) for k in ("mcc", "f1_macro", "f1_weighted")},
+        **{f"{k}_std": float(np.std(scores[f"test_{k}"])) for k in ("mcc", "f1_macro", "f1_weighted")},
+    }
 
 
 def run_week2_training():
     cfg = load_config()
     seed = cfg["seed"]
-    X, y = load_numerical()
-    feature_names = list(X.columns)
-
-    X_train, X_val, X_test, y_train, y_val, y_test = stratified_train_val_test(
-        X, y,
-        train_ratio=cfg["split"]["train_ratio"],
-        val_ratio=cfg["split"]["val_ratio"],
-        test_ratio=cfg["split"]["test_ratio"],
-        random_state=seed,
-    )
-
-    reports_dir = resolve_path(cfg, cfg["outputs"]["reports_dir"])
-    models_dir = resolve_path(cfg, cfg["outputs"]["models_dir"])
-    figures_dir = resolve_path(cfg, cfg["outputs"]["figures_dir"])
-
+    features, (X_train, X_val, _, y_train, y_val, _) = _load_data(cfg)
+    reports = resolve_path(cfg, cfg["outputs"]["reports_dir"])
+    models = resolve_path(cfg, cfg["outputs"]["models_dir"])
+    figures = resolve_path(cfg, cfg["outputs"]["figures_dir"])
     scale = cfg["preprocess"]["scale_numeric"]
     rows = []
 
@@ -44,39 +164,74 @@ def run_week2_training():
         ("majority", DummyClassifier(strategy="most_frequent")),
         ("logistic", LogisticRegression(max_iter=2000, class_weight="balanced", random_state=seed)),
     ]:
-        pipe = Pipeline([
-            ("preprocess", build_preprocessing_pipeline(feature_names, scale=scale)),
-            ("clf", clf),
-        ])
-        rows.append(metrics_row(name, "val", _fit_predict(pipe, X_train, y_train, X_val, y_val)))
+        pipe = _pipeline(features, scale, clf)
+        pipe.fit(X_train, y_train)
+        rows.append(metrics_row(name, "val", compute_metrics(y_val, pipe.predict(X_val))))
         if name == "logistic":
-            joblib.dump(pipe, models_dir / "logistic.joblib")
+            joblib.dump(pipe, models / "logistic.joblib")
 
-    rf_cfg = cfg["models"]["random_forest"]
-    rf = Pipeline([
-        ("preprocess", build_preprocessing_pipeline(feature_names, scale=scale)),
-        ("clf", RandomForestClassifier(
-            n_estimators=rf_cfg["n_estimators"],
-            min_samples_leaf=rf_cfg["min_samples_leaf"],
-            class_weight=rf_cfg["class_weight"],
-            random_state=seed,
-            n_jobs=-1,
-        )),
-    ])
-    rf.fit(X_train, y_train)
-    y_val_pred = rf.predict(X_val)
-    rows.append(metrics_row("random_forest", "val", compute_metrics(y_val, y_val_pred)))
+    rf, rf_metrics = _fit_sklearn("random_forest", cfg, seed, features, scale, X_train, y_train, X_val, y_val)
+    y_pred = rf.predict(X_val)
+    rows.append(metrics_row("random_forest", "val", rf_metrics))
+    joblib.dump(rf, models / "rf_model.joblib")
+    save_confusion_matrix(y_val, y_pred, figures / "week2" / "confusion_matrix.png")
 
-    joblib.dump(rf, models_dir / "rf_model.joblib")
-    save_confusion_matrix(y_val, y_val_pred, figures_dir / "week2" / "confusion_matrix.png")
-
-    pd.DataFrame(rows).to_csv(reports_dir / "baseline_metrics.csv", index=False)
+    pd.DataFrame(rows).to_csv(reports / "baseline_metrics.csv", index=False)
     print("week 2 ok -> models/rf_model.joblib, reports/baseline_metrics.csv")
 
 
-def main():
-    run_week2_training()
+def run_week3_training():
+    cfg = load_config()
+    seed = cfg["seed"]
+    features, (X_train, X_val, X_test, y_train, y_val, y_test) = _load_data(cfg)
+    reports = resolve_path(cfg, cfg["outputs"]["reports_dir"])
+    models = resolve_path(cfg, cfg["outputs"]["models_dir"])
+    week3_fig = resolve_path(cfg, cfg["outputs"]["figures_dir"]) / "week3"
+    week3_fig.mkdir(parents=True, exist_ok=True)
+    scale = cfg["preprocess"]["scale_numeric"]
+    primary = cfg["evaluation"]["primary_metric"]
+
+    fitted, rows = {}, []
+    best_iter = None
+
+    for name in WEEK3_SKLEARN:
+        pipe, metrics = _fit_sklearn(name, cfg, seed, features, scale, X_train, y_train, X_val, y_val)
+        fitted[name] = pipe
+        rows.append(metrics_row(name, "val", metrics))
+        joblib.dump(pipe, models / MODEL_FILES[name])
+
+    lgbm, lgbm_metrics, best_iter = _fit_lgbm(cfg, seed, features, scale, X_train, y_train, X_val, y_val)
+    fitted["lightgbm"] = lgbm
+    rows.append(metrics_row("lightgbm", "val", lgbm_metrics))
+    joblib.dump(lgbm, models / MODEL_FILES["lightgbm"])
+
+    leaderboard = pd.DataFrame(rows)
+    leaderboard.to_csv(reports / "model_leaderboard.csv", index=False)
+    plot_model_leaderboard(leaderboard, week3_fig / "leaderboard_mcc.png")
+    plot_model_leaderboard(leaderboard, week3_fig / "leaderboard_f1_macro.png", metric="f1_macro")
+
+    champion = pick_champion(leaderboard, metric=primary)
+    joblib.dump(fitted[champion], models / "champion_model.joblib")
+
+    y_test_pred = fitted[champion].predict(X_test)
+    test_metrics = compute_metrics(y_test, y_test_pred)
+    rows.append(metrics_row(champion, "test", test_metrics))
+    pd.DataFrame(rows).to_csv(reports / "model_leaderboard.csv", index=False)
+
+    save_confusion_matrix(y_test, y_test_pred, week3_fig / "confusion_matrix_test.png", title=f"Champion ({champion}) — test")
+    write_test_report(reports, champion, test_metrics, classification_report_str(y_test, y_test_pred), primary, best_iter)
+
+    n_folds = cfg["evaluation"]["cv_folds"]
+    top_two = leaderboard.sort_values("mcc", ascending=False)["model"].head(2)
+    cv_df = pd.DataFrame([_run_cv(n, cfg, seed, features, scale, X_train, y_train, n_folds) for n in top_two])
+    cv_df.to_csv(reports / "cv_summary.csv", index=False)
+    write_cv_report(reports, cv_df, n_folds)
+    write_selection_policy(reports, champion, primary)
+
+    val_best = leaderboard.sort_values("mcc", ascending=False).iloc[0]
+    print(f"week 3 ok — champion: {champion}")
+    print(f"  val  MCC={val_best['mcc']:.3f}  test MCC={test_metrics['mcc']:.3f}  macro F1={test_metrics['f1_macro']:.3f}")
 
 
 if __name__ == "__main__":
-    main()
+    run_week3_training()

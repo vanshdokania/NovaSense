@@ -1,8 +1,8 @@
-# NovaSense — Project Report (Weeks 1–2)
+# NovaSense — Project Report (Weeks 1–3)
 
 **Student:** Vansh Dokania  
 **Project:** NovaSense — classifying foods into NOVA processing groups 1–4 using nutrient data  
-**Status:** Weeks 1 and 2 complete
+**Status:** Weeks 1, 2, and 3 complete
 
 ---
 
@@ -17,7 +17,7 @@ NOVA groups foods by how much industrial processing they went through:
 | 3 | Processed foods (few ingredients) |
 | 4 | Ultra-processed (many additives, formulations) |
 
-**Goal of NovaSense:** take a nutrient profile (amounts per 100 g) and predict which NOVA class (1–4) the food likely belongs to. This is a research project.
+**Goal of NovaSense:** take a nutrient profile (amounts per 100 g) and predict which NOVA class (1–4) the food likely belongs to. This is a research project aligned with the professor proposal: tabular ML (RF, gradient boosting, LightGBM), F1 and MCC, with SHAP and a web platform planned for later weeks.
 
 ---
 
@@ -60,7 +60,7 @@ The textual file has **2970** rows (more than numerical). If I combine text + nu
 
 ---
 
-## 3. Methods (Week 2)
+## 3. Methods
 
 ### 3.1 Split
 
@@ -68,75 +68,116 @@ The textual file has **2970** rows (more than numerical). If I combine text + nu
 - **Stratified** on `novaclass` so each split keeps similar class ratios
 - **Random seed:** 42 (in `configs/default.yaml`)
 
-Approximate validation set size: 519 rows (same class proportions as full data).
+Validation and test are each about **519** rows.
 
 ### 3.2 Preprocessing
 
-All steps are in a **sklearn Pipeline** fit **only on training data**:
+All models use the same steps in a **sklearn Pipeline** fit **only on training data**:
 
 1. Median imputation for any missing values (per column)
 2. `StandardScaler` on all numeric features
 
 Validation and test only get `transform`, not fit — avoids leakage.
 
-### 3.3 Models trained
+### 3.3 Week 2 models (baselines)
 
 | Model | Purpose |
 |-------|---------|
-| Majority class | Baseline — always predict the most common class |
-| Logistic regression | Simple linear baseline (`class_weight=balanced`) |
-| Random Forest | Main model — 200 trees, `min_samples_leaf=2`, `class_weight=balanced` |
+| Majority class | Sanity baseline |
+| Logistic regression | Linear baseline (`class_weight=balanced`) |
+| Random Forest | First strong tree model — 200 trees, `class_weight=balanced` |
 
-Saved artifacts:
+**SMOTE** was not used; imbalance handled with stratified split + balanced weights / class weights.
 
-- `models/rf_model.joblib` — preprocessing + RF (use this for prediction)
-- `models/logistic.joblib` — baseline pipeline
-- `reports/baseline_metrics.csv` — validation metrics
-- `figures/week2/confusion_matrix.png` — RF on validation set
+### 3.4 Week 3 models (proposal comparison)
 
-**SMOTE** was not used in this phase; imbalance handled with stratified split + balanced weights.
+All three use the **same split and preprocessing**:
 
-### 3.4 Metrics
+| Model | Notes |
+|-------|--------|
+| Random Forest | Same hyperparameters as week 2 |
+| HistGradientBoosting | sklearn; early stopping on 15% of train |
+| LightGBM | Early stopping on **validation**; `class_weight=balanced` |
 
-- **MCC** (Matthews correlation): good when classes are imbalanced; 0 = random, 1 = perfect
-- **F1 macro:** average F1 across classes (treats rare classes equally)
-- **F1 weighted:** weighted by class support
+**Selection policy:** pick champion by validation **MCC** (tie-break: macro F1). Documented in `reports/model_selection.md`.
+
+**Test set:** evaluated **once** for the champion only (`reports/final_test_metrics.md`).
+
+**Cross-validation:** 5-fold stratified on **train** for the top two validation models (stability check, not used to pick champion).
+
+### 3.5 Metrics
+
+- **MCC** — primary metric for model choice under imbalance
+- **F1 macro** — treats all four classes equally
+- **F1 weighted** — reflects overall accuracy-like behavior on the majority class
 
 ---
 
-## 4. Results (validation set)
+## 4. Results
 
-From `reports/baseline_metrics.csv` (seed 42):
+### 4.1 Week 2 — baselines (validation)
+
+From `reports/baseline_metrics.csv`:
 
 | Model | MCC | F1 (macro) | F1 (weighted) |
 |-------|-----|------------|---------------|
 | Majority | 0.00 | 0.21 | 0.59 |
 | Logistic | 0.53 | 0.58 | 0.75 |
-| **Random Forest** | **0.74** | **0.81** | **0.88** |
+| Random Forest | 0.74 | 0.81 | 0.88 |
 
-**Best model:** Random Forest.
+RF clearly beat the simple baselines. Confusion matrix: `figures/week2/confusion_matrix.png`.
 
-The majority baseline shows why imbalance matters — high weighted F1 but useless MCC and macro F1. Logistic regression is much better than majority. RF improves further, especially on macro F1.
+### 4.2 Week 3 — ensemble comparison (validation)
 
-**Errors:** most confusion is between nearby processing levels (especially 3 vs 4). See `figures/week2/confusion_matrix.png`.
+From `reports/model_leaderboard.csv`:
 
-Test set (20%) is held for later evaluation once hyperparameter tuning for week 3 is done.
+| Model | MCC | F1 (macro) | F1 (weighted) |
+|-------|-----|------------|---------------|
+| Random Forest | 0.74 | 0.81 | 0.88 |
+| Gradient boosting | 0.76 | 0.81 | 0.89 |
+| **LightGBM** | **0.80** | **0.83** | **0.91** |
+
+**Champion (validation):** LightGBM (early stopping at iteration 116).
+
+Charts: `figures/week3/leaderboard_mcc.png`, `leaderboard_f1_macro.png`.
+
+### 4.3 Week 3 — test set (single run, champion only)
+
+| Metric | Value |
+|--------|-------|
+| MCC | 0.79 |
+| F1 (macro) | 0.78 |
+| F1 (weighted) | 0.90 |
+
+Confusion matrix: `figures/week3/confusion_matrix_test.png`.
+
+Class 2 remains weak (few samples). Most remaining errors are between classes 3 and 4.
+
+### 4.4 Cross-validation (train only)
+
+| Model | MCC (mean ± std) |
+|-------|------------------|
+| Gradient boosting | 0.75 ± 0.02 |
+| LightGBM | 0.74 ± 0.02 |
+
+See `reports/cv_summary.md`. CV scores are close; validation still favored LightGBM.
 
 ---
 
-## 5. Project structure (what each part does)
+## 5. Project structure
 
 ```
 NovaSense/
-  configs/default.yaml     paths, seed, split, RF settings
-  data/                    CSV datasets
-  src/novasense/           Python package (load, split, train, plots)
-  scripts/run.py           week1 plots + week2 train
-  notebooks/01_eda.ipynb   exploration
-  models/                  saved .joblib models
-  reports/                 short summaries + baseline_metrics.csv
-  figures/                 PNG outputs
-  docs/PROJECT_REPORT.md   this file
+  configs/default.yaml       paths, seed, split, model hyperparameters
+  data/                      raw + processed CSVs
+  src/novasense/             load, split, preprocess, train, evaluate, plots
+  scripts/run.py             weeks 1–3
+  scripts/train_week3.py     week 3 only
+  notebooks/01_eda.ipynb
+  models/                    rf, gbm, lgbm, champion, logistic
+  reports/                   week notes, leaderboard, test metrics
+  figures/week1|week2|week3/
+  docs/PROJECT_REPORT.md
 ```
 
 ---
@@ -144,11 +185,11 @@ NovaSense/
 ## 6. How to reproduce
 
 ```powershell
-cd "D:\NovaSense - Copy"
 pip install -r requirements.txt
 python scripts/run.py
 ```
 
+Week 3 only: `python scripts/train_week3.py`
 
 ---
 
@@ -156,8 +197,9 @@ python scripts/run.py
 
 - Heavy class imbalance; class 2 has very few samples
 - NOVA labels can be ambiguous; 3 vs 4 is inherently difficult
+- Hyperparameters were a modest budget (not a large random search)
 - Models trained on one dataset; may not generalize to other countries/brands
-
+- NLP, SHAP, and the web platform are **not** implemented yet
 
 ---
 
@@ -165,14 +207,15 @@ python scripts/run.py
 
 | Week | Plan |
 |------|------|
-| 3 | Gradient Boosting + LightGBM, compare on same split, tune on validation |
-| 4 | SHAP — which nutrients drive predictions |
-| 5 | Simple API/UI — predict from custom nutrient input, browse foods |
+| 4 | SHAP explainability; similarity (k-NN); REST API skeleton |
+| 5 | Web UI — browse, predict, filter, search; optional NLP ablation |
 
 ---
 
 ## 9. Summary
 
-Week 1: understood the data, imbalance, and basic EDA.  
-Week 2: built a reproducible pipeline and showed that **Random Forest** clearly beats baselines on validation (MCC **0.74**, macro F1 **0.81**).  
+- **Week 1:** Data audit, EDA, imbalance documented.  
+- **Week 2:** Reproducible pipeline; RF beats majority and logistic on validation (MCC **0.74**).  
+- **Week 3:** Added gradient boosting and LightGBM; **LightGBM** is champion on validation (MCC **0.80**) and test (MCC **0.79**, macro F1 **0.78**). Proposal ML comparison (RF, GB, LightGBM + F1/MCC) is complete for the tabular phase.
 
+Saved champion: `models/champion_model.joblib` (LightGBM bundle with fitted preprocessor).

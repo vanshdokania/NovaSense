@@ -65,3 +65,12 @@ def metrics_row(model_name: str, split_name: str, metrics: dict[str, float]) -> 
 
 def classification_report_str(y_true, y_pred) -> str:
     return classification_report(y_true, y_pred, zero_division=0)
+
+
+def pick_champion(leaderboard: pd.DataFrame, split: str = "val", metric: str = "mcc") -> str:
+    """Choose best model on validation; tie-break with macro F1."""
+    subset = leaderboard[leaderboard["split"] == split].copy()
+    if subset.empty:
+        raise ValueError(f"No rows for split={split}")
+    subset = subset.sort_values([metric, "f1_macro"], ascending=False)
+    return str(subset.iloc[0]["model"])

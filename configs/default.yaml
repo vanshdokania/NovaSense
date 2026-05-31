@@ -18,6 +18,26 @@ models:
     n_estimators: 200
     min_samples_leaf: 2
     class_weight: balanced
+  gradient_boosting:
+    max_iter: 400
+    learning_rate: 0.05
+    max_depth: 8
+    min_samples_leaf: 5
+    early_stopping: true
+    n_iter_no_change: 25
+    validation_fraction: 0.15
+  lightgbm:
+    n_estimators: 2000
+    learning_rate: 0.05
+    num_leaves: 31
+    min_child_samples: 20
+    subsample: 0.8
+    colsample_bytree: 0.8
+    early_stopping_rounds: 40
+
+evaluation:
+  primary_metric: mcc
+  cv_folds: 5
 
 outputs:
   models_dir: models
