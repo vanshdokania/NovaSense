@@ -1,0 +1,25 @@
+seed: 42
+
+data:
+  numerical_path: data/processed/Numerical/65_Nutrients_Data.csv
+  textual_path: data/processed/Textual/65_Nutrients.csv
+  target_column: novaclass
+
+split:
+  train_ratio: 0.6
+  val_ratio: 0.2
+  test_ratio: 0.2
+
+preprocess:
+  scale_numeric: true
+
+models:
+  random_forest:
+    n_estimators: 200
+    min_samples_leaf: 2
+    class_weight: balanced
+
+outputs:
+  models_dir: models
+  figures_dir: figures
+  reports_dir: reports

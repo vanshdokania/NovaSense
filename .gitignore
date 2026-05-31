@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.venv/
+venv/
+.env
+outputs/
+*.log
+
+# Large or regenerated artifacts (re-run scripts to recreate)
+# Uncomment if you do not want to commit models:
+# models/*.joblib
