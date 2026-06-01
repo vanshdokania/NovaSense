@@ -13,15 +13,15 @@ def write_test_report(
     primary: str,
     best_iter: int | None,
 ) -> None:
-    lgb_note = ""
+    iter_note = ""
     if best_iter is not None:
-        lgb_note = f"\nLightGBM early stopping stopped at iteration **{best_iter}** (validation).\n"
+        iter_note = f"\nEarly stopping for `{champion}` stopped at iteration **{best_iter}** (validation).\n"
     body = f"""# Final test evaluation (single run)
 
 **Policy:** Champion chosen on **validation only** using **{primary.upper()}** (tie-break: macro F1).  
 **Champion model:** `{champion}`  
 **Test set:** 20% hold-out, stratified, seed 42 — evaluated **once** for the champion.
-{lgb_note}
+{iter_note}
 ## Test metrics
 
 | Metric | Value |
@@ -70,7 +70,7 @@ def write_selection_policy(reports_dir: Path, champion: str, primary: str) -> No
 
 1. **Split:** 60% train / 20% validation / 20% test, stratified on `novaclass`, seed 42.
 2. **Preprocessing:** Median imputation + StandardScaler, fit on train only (same pipeline for all models).
-3. **Candidates:** Random Forest, HistGradientBoosting (sklearn), LightGBM (early stopping on validation).
+3. **Candidates:** Random Forest, HistGradientBoosting (sklearn), LightGBM, XGBoost, CatBoost (boosters use early stopping on validation).
 4. **Selection metric:** Validation **{primary}**; if tied, higher validation macro F1.
 5. **Champion:** `{champion}` — saved as `models/champion_model.joblib`.
 6. **Test set:** Used once after champion is fixed; results in `reports/final_test_metrics.md`.

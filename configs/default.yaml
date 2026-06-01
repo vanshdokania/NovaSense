@@ -34,6 +34,22 @@ models:
     subsample: 0.8
     colsample_bytree: 0.8
     early_stopping_rounds: 40
+  xgboost:
+    n_estimators: 2000
+    learning_rate: 0.05
+    max_depth: 8
+    min_child_weight: 1
+    subsample: 0.8
+    colsample_bytree: 0.8
+    reg_alpha: 0
+    reg_lambda: 1
+    early_stopping_rounds: 40
+  catboost:
+    iterations: 2000
+    learning_rate: 0.05
+    depth: 8
+    l2_leaf_reg: 3
+    early_stopping_rounds: 40
 
 evaluation:
   primary_metric: mcc

@@ -1,4 +1,4 @@
-"""Train baselines (week 2) and RF / GB / LightGBM comparison (week 3)."""
+"""Train baselines (week 2) and tree ensemble comparison (week 3)."""
 
 from __future__ import annotations
 
@@ -8,12 +8,15 @@ import joblib
 import lightgbm as lgb
 import numpy as np
 import pandas as pd
+from catboost import CatBoostClassifier
 from lightgbm import LGBMClassifier
 from sklearn.dummy import DummyClassifier
 from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import StratifiedKFold, cross_validate
 from sklearn.pipeline import Pipeline
+from novasense.label_shift import LabelShiftClassifier
+from xgboost import XGBClassifier
 
 from novasense.config import load_config, resolve_path
 from novasense.data_io import load_numerical
@@ -29,23 +32,30 @@ from novasense.preprocess import build_preprocessing_pipeline
 from novasense.split import stratified_train_val_test
 from novasense.train_reports import write_cv_report, write_selection_policy, write_test_report
 
-WEEK3_SKLEARN = ("random_forest", "gradient_boosting")
+WEEK3_PIPELINE = ("random_forest", "gradient_boosting")
+WEEK3_EARLY_STOP = ("lightgbm", "xgboost", "catboost")
 MODEL_FILES = {
     "random_forest": "rf_model.joblib",
     "gradient_boosting": "gbm_model.joblib",
     "lightgbm": "lgbm_model.joblib",
+    "xgboost": "xgb_model.joblib",
+    "catboost": "catboost_model.joblib",
 }
 
 
 class PreprocessThenClassifier:
-    """Preprocessor + LightGBM (early stopping uses validation outside Pipeline)."""
+    """Preprocessor + booster (early stopping uses validation outside Pipeline)."""
 
-    def __init__(self, preprocess: Pipeline, classifier: Any):
+    def __init__(self, preprocess: Pipeline, classifier: Any, min_label: int | None = None):
         self.preprocess = preprocess
         self.classifier = classifier
+        self.min_label = min_label
 
     def predict(self, X):
-        return self.classifier.predict(self.preprocess.transform(X))
+        pred = self.classifier.predict(self.preprocess.transform(X))
+        if self.min_label is not None:
+            pred = pred + self.min_label
+        return pred
 
 
 def _pipeline(feature_names: list[str], scale: bool, clf) -> Pipeline:
@@ -53,6 +63,11 @@ def _pipeline(feature_names: list[str], scale: bool, clf) -> Pipeline:
         ("preprocess", build_preprocessing_pipeline(feature_names, scale=scale)),
         ("clf", clf),
     ])
+
+
+def _cv_estimators(name: str) -> int:
+    """Cap boosting rounds for cross-validation (no early stopping in CV)."""
+    return 500
 
 
 def _classifier(name: str, cfg: dict, seed: int, *, for_cv: bool = False):
@@ -85,7 +100,7 @@ def _classifier(name: str, cfg: dict, seed: int, *, for_cv: bool = False):
     if name == "lightgbm":
         lg = m["lightgbm"]
         return LGBMClassifier(
-            n_estimators=min(500, lg["n_estimators"]) if for_cv else lg["n_estimators"],
+            n_estimators=_cv_estimators(name) if for_cv else lg["n_estimators"],
             learning_rate=lg["learning_rate"],
             num_leaves=lg["num_leaves"],
             min_child_samples=lg["min_child_samples"],
@@ -95,6 +110,38 @@ def _classifier(name: str, cfg: dict, seed: int, *, for_cv: bool = False):
             random_state=seed,
             n_jobs=-1,
             verbose=-1,
+        )
+    if name == "xgboost":
+        xg = m["xgboost"]
+        kwargs = dict(
+            n_estimators=_cv_estimators(name) if for_cv else xg["n_estimators"],
+            learning_rate=xg["learning_rate"],
+            max_depth=xg["max_depth"],
+            min_child_weight=xg["min_child_weight"],
+            subsample=xg["subsample"],
+            colsample_bytree=xg["colsample_bytree"],
+            reg_alpha=xg["reg_alpha"],
+            reg_lambda=xg["reg_lambda"],
+            objective="multi:softprob",
+            eval_metric="mlogloss",
+            random_state=seed,
+            n_jobs=-1,
+            verbosity=0,
+        )
+        if not for_cv:
+            kwargs["early_stopping_rounds"] = xg["early_stopping_rounds"]
+        return XGBClassifier(**kwargs)
+    if name == "catboost":
+        cb = m["catboost"]
+        return CatBoostClassifier(
+            iterations=_cv_estimators(name) if for_cv else cb["iterations"],
+            learning_rate=cb["learning_rate"],
+            depth=cb["depth"],
+            l2_leaf_reg=cb["l2_leaf_reg"],
+            auto_class_weights="Balanced",
+            random_seed=seed,
+            verbose=False,
+            allow_writing_files=False,
         )
     raise ValueError(f"Unknown model: {name}")
 
@@ -119,24 +166,48 @@ def _fit_sklearn(name, cfg, seed, features, scale, X_train, y_train, X_val, y_va
     return pipe, metrics
 
 
-def _fit_lgbm(cfg, seed, features, scale, X_train, y_train, X_val, y_val):
+def _fit_early_stop(name, cfg, seed, features, scale, X_train, y_train, X_val, y_val):
     pre = build_preprocessing_pipeline(features, scale=scale)
     pre.fit(X_train, y_train)
     Xt_tr, Xt_va = pre.transform(X_train), pre.transform(X_val)
-    rounds = cfg["models"]["lightgbm"]["early_stopping_rounds"]
-    clf = _classifier("lightgbm", cfg, seed)
-    clf.fit(
-        Xt_tr, y_train,
-        eval_set=[(Xt_va, y_val)],
-        callbacks=[lgb.early_stopping(rounds, verbose=False)],
-    )
-    bundle = PreprocessThenClassifier(pre, clf)
+    rounds = cfg["models"][name]["early_stopping_rounds"]
+    clf = _classifier(name, cfg, seed)
+    min_label = None
+    y_tr, y_va = y_train, y_val
+
+    if name == "xgboost":
+        min_label = int(y_train.min())
+        y_tr = y_train - min_label
+        y_va = y_val - min_label
+
+    if name == "lightgbm":
+        clf.fit(
+            Xt_tr, y_tr,
+            eval_set=[(Xt_va, y_va)],
+            callbacks=[lgb.early_stopping(rounds, verbose=False)],
+        )
+        best_iter = getattr(clf, "best_iteration_", None)
+    elif name == "xgboost":
+        clf.fit(Xt_tr, y_tr, eval_set=[(Xt_va, y_va)], verbose=False)
+        best_iter = getattr(clf, "best_iteration", None)
+    else:  # catboost
+        clf.fit(
+            Xt_tr, y_tr,
+            eval_set=(Xt_va, y_va),
+            early_stopping_rounds=rounds,
+        )
+        best_iter = getattr(clf, "best_iteration_", None)
+
+    bundle = PreprocessThenClassifier(pre, clf, min_label)
     metrics = compute_metrics(y_val, bundle.predict(X_val))
-    return bundle, metrics, getattr(clf, "best_iteration_", None)
+    return bundle, metrics, best_iter
 
 
 def _run_cv(name, cfg, seed, features, scale, X_train, y_train, n_folds):
-    est = _pipeline(features, scale, _classifier(name, cfg, seed, for_cv=True))
+    clf = _classifier(name, cfg, seed, for_cv=True)
+    if name == "xgboost":
+        clf = LabelShiftClassifier(estimator=clf)
+    est = _pipeline(features, scale, clf)
     scores = cross_validate(
         est, X_train, y_train,
         cv=StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=seed),
@@ -191,21 +262,25 @@ def run_week3_training():
     scale = cfg["preprocess"]["scale_numeric"]
     primary = cfg["evaluation"]["primary_metric"]
 
-    fitted, rows = {}, []
-    best_iter = None
+    fitted, rows = {}, {}
+    best_iters = {}
 
-    for name in WEEK3_SKLEARN:
+    for name in WEEK3_PIPELINE:
         pipe, metrics = _fit_sklearn(name, cfg, seed, features, scale, X_train, y_train, X_val, y_val)
         fitted[name] = pipe
-        rows.append(metrics_row(name, "val", metrics))
+        rows[name] = metrics
         joblib.dump(pipe, models / MODEL_FILES[name])
 
-    lgbm, lgbm_metrics, best_iter = _fit_lgbm(cfg, seed, features, scale, X_train, y_train, X_val, y_val)
-    fitted["lightgbm"] = lgbm
-    rows.append(metrics_row("lightgbm", "val", lgbm_metrics))
-    joblib.dump(lgbm, models / MODEL_FILES["lightgbm"])
+    for name in WEEK3_EARLY_STOP:
+        bundle, metrics, best_iter = _fit_early_stop(name, cfg, seed, features, scale, X_train, y_train, X_val, y_val)
+        fitted[name] = bundle
+        rows[name] = metrics
+        best_iters[name] = best_iter
+        joblib.dump(bundle, models / MODEL_FILES[name])
 
-    leaderboard = pd.DataFrame(rows)
+    leaderboard = pd.DataFrame([
+        metrics_row(name, "val", metrics) for name, metrics in rows.items()
+    ])
     leaderboard.to_csv(reports / "model_leaderboard.csv", index=False)
     plot_model_leaderboard(leaderboard, week3_fig / "leaderboard_mcc.png")
     plot_model_leaderboard(leaderboard, week3_fig / "leaderboard_f1_macro.png", metric="f1_macro")
@@ -215,20 +290,27 @@ def run_week3_training():
 
     y_test_pred = fitted[champion].predict(X_test)
     test_metrics = compute_metrics(y_test, y_test_pred)
-    rows.append(metrics_row(champion, "test", test_metrics))
-    pd.DataFrame(rows).to_csv(reports / "model_leaderboard.csv", index=False)
+    leaderboard = pd.concat([
+        leaderboard,
+        pd.DataFrame([metrics_row(champion, "test", test_metrics)]),
+    ], ignore_index=True)
+    leaderboard.to_csv(reports / "model_leaderboard.csv", index=False)
 
     save_confusion_matrix(y_test, y_test_pred, week3_fig / "confusion_matrix_test.png", title=f"Champion ({champion}) — test")
-    write_test_report(reports, champion, test_metrics, classification_report_str(y_test, y_test_pred), primary, best_iter)
+    write_test_report(
+        reports, champion, test_metrics,
+        classification_report_str(y_test, y_test_pred),
+        primary, best_iters.get(champion),
+    )
 
     n_folds = cfg["evaluation"]["cv_folds"]
-    top_two = leaderboard.sort_values("mcc", ascending=False)["model"].head(2)
+    top_two = leaderboard[leaderboard["split"] == "val"].sort_values("mcc", ascending=False)["model"].head(2)
     cv_df = pd.DataFrame([_run_cv(n, cfg, seed, features, scale, X_train, y_train, n_folds) for n in top_two])
     cv_df.to_csv(reports / "cv_summary.csv", index=False)
     write_cv_report(reports, cv_df, n_folds)
     write_selection_policy(reports, champion, primary)
 
-    val_best = leaderboard.sort_values("mcc", ascending=False).iloc[0]
+    val_best = leaderboard[leaderboard["split"] == "val"].sort_values("mcc", ascending=False).iloc[0]
     print(f"week 3 ok — champion: {champion}")
     print(f"  val  MCC={val_best['mcc']:.3f}  test MCC={test_metrics['mcc']:.3f}  macro F1={test_metrics['f1_macro']:.3f}")
 

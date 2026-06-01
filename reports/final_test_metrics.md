@@ -4,7 +4,7 @@
 **Champion model:** `lightgbm`  
 **Test set:** 20% hold-out, stratified, seed 42 — evaluated **once** for the champion.
 
-LightGBM early stopping stopped at iteration **116** (validation).
+Early stopping for `lightgbm` stopped at iteration **116** (validation).
 
 ## Test metrics
 

@@ -17,7 +17,7 @@ NOVA groups foods by how much industrial processing they went through:
 | 3 | Processed foods (few ingredients) |
 | 4 | Ultra-processed (many additives, formulations) |
 
-**Goal of NovaSense:** take a nutrient profile (amounts per 100 g) and predict which NOVA class (1–4) the food likely belongs to. This is a research project aligned with the professor proposal: tabular ML (RF, gradient boosting, LightGBM), F1 and MCC, with SHAP and a web platform planned for later weeks.
+**Goal of NovaSense:** take a nutrient profile (amounts per 100 g) and predict which NOVA class (1–4) the food likely belongs to. Tabular ML uses RF, gradient boosting, LightGBM, XGBoost, and CatBoost with F1 and MCC. SHAP and a web platform are planned for later weeks.
 
 ---
 
@@ -98,6 +98,8 @@ All three use the **same split and preprocessing**:
 | Random Forest | Same hyperparameters as week 2 |
 | HistGradientBoosting | sklearn; early stopping on 15% of train |
 | LightGBM | Early stopping on **validation**; `class_weight=balanced` |
+| XGBoost | Early stopping on validation; labels shifted to 0–3 for training |
+| CatBoost | Early stopping on validation; `auto_class_weights=Balanced` |
 
 **Selection policy:** pick champion by validation **MCC** (tie-break: macro F1). Documented in `reports/model_selection.md`.
 
@@ -135,6 +137,8 @@ From `reports/model_leaderboard.csv`:
 |-------|-----|------------|---------------|
 | Random Forest | 0.74 | 0.81 | 0.88 |
 | Gradient boosting | 0.76 | 0.81 | 0.89 |
+| CatBoost | 0.78 | 0.81 | 0.90 |
+| XGBoost | 0.78 | 0.81 | 0.90 |
 | **LightGBM** | **0.80** | **0.83** | **0.91** |
 
 **Champion (validation):** LightGBM (early stopping at iteration 116).
@@ -157,8 +161,8 @@ Class 2 remains weak (few samples). Most remaining errors are between classes 3 
 
 | Model | MCC (mean ± std) |
 |-------|------------------|
-| Gradient boosting | 0.75 ± 0.02 |
 | LightGBM | 0.74 ± 0.02 |
+| XGBoost | 0.74 ± 0.03 |
 
 See `reports/cv_summary.md`. CV scores are close; validation still favored LightGBM.
 
@@ -174,7 +178,7 @@ NovaSense/
   scripts/run.py             weeks 1–3
   scripts/train_week3.py     week 3 only
   notebooks/01_eda.ipynb
-  models/                    rf, gbm, lgbm, champion, logistic
+  models/                    rf, gbm, lgbm, xgb, catboost, champion, logistic
   reports/                   week notes, leaderboard, test metrics
   figures/week1|week2|week3/
   docs/PROJECT_REPORT.md
@@ -216,6 +220,4 @@ Week 3 only: `python scripts/train_week3.py`
 
 - **Week 1:** Data audit, EDA, imbalance documented.  
 - **Week 2:** Reproducible pipeline; RF beats majority and logistic on validation (MCC **0.74**).  
-- **Week 3:** Added gradient boosting and LightGBM; **LightGBM** is champion on validation (MCC **0.80**) and test (MCC **0.79**, macro F1 **0.78**). Proposal ML comparison (RF, GB, LightGBM + F1/MCC) is complete for the tabular phase.
-
-Saved champion: `models/champion_model.joblib` (LightGBM bundle with fitted preprocessor).
+- **Week 3:** Compared five tree/boosting models; **LightGBM** is champion on validation (MCC **0.80**) and test (MCC **0.79**, macro F1 **0.78**). XGBoost and CatBoost added alongside RF, sklearn GB, and LightGBM.
